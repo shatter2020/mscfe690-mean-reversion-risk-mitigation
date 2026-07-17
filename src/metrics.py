@@ -1,34 +1,31 @@
+"""Performance metrics for preliminary mean-reversion tests."""
 import numpy as np
 import pandas as pd
 
-
-def max_drawdown(equity: pd.Series) -> float:
-    """Return maximum drawdown as a negative decimal."""
-    drawdown = equity / equity.cummax() - 1
-    return float(drawdown.min())
-
-
-def performance_summary(bt: pd.DataFrame, periods_per_year: int = 252 * 24 * 12) -> pd.Series:
-    """Compute a compact performance report for the prototype backtest."""
-    returns = bt["net_return"].dropna()
-    total_return = bt["equity"].iloc[-1] - 1
-    volatility = returns.std() * np.sqrt(periods_per_year) if returns.std() != 0 else np.nan
-    sharpe = (returns.mean() / returns.std()) * np.sqrt(periods_per_year) if returns.std() != 0 else np.nan
-    downside = returns[returns < 0].std()
-    sortino = (returns.mean() / downside) * np.sqrt(periods_per_year) if downside and downside != 0 else np.nan
-    var_95 = returns.quantile(0.05)
-    es_95 = returns[returns <= var_95].mean()
-    turnover = bt["position"].diff().abs().sum()
-    trades = int((bt["position"].diff().abs() > 0).sum())
-    return pd.Series({
-        "total_return": total_return,
-        "annualized_volatility": volatility,
-        "sharpe": sharpe,
-        "sortino": sortino,
-        "max_drawdown": max_drawdown(bt["equity"]),
-        "VaR_95": var_95,
-        "ES_95": es_95,
-        "turnover": turnover,
-        "trades": trades,
-        "final_equity": bt["equity"].iloc[-1],
-    })
+def performance_metrics(close: pd.Series, position: pd.Series, cost_rate: float, periods_per_year: int = 252 * 24 * 4):
+    """Compute net strategy returns and common risk-adjusted performance metrics."""
+    returns = close.pct_change().fillna(0.0)
+    executed_position = position.shift(1).fillna(0.0)
+    turnover = executed_position.diff().abs().fillna(executed_position.abs())
+    strategy_return = executed_position * returns - turnover * cost_rate
+    equity = (1.0 + strategy_return).cumprod()
+    annualized_return = equity.iloc[-1] ** (periods_per_year / max(len(equity), 1)) - 1 if equity.iloc[-1] > 0 else np.nan
+    annualized_vol = strategy_return.std() * np.sqrt(periods_per_year)
+    downside_vol = strategy_return[strategy_return < 0].std() * np.sqrt(periods_per_year)
+    drawdown = equity / equity.cummax() - 1.0
+    var_95 = strategy_return.quantile(0.05)
+    return {
+        "total_return": equity.iloc[-1] - 1.0,
+        "annualized_return": annualized_return,
+        "annualized_volatility": annualized_vol,
+        "sharpe": annualized_return / annualized_vol if annualized_vol > 0 else np.nan,
+        "sortino": annualized_return / downside_vol if downside_vol > 0 else np.nan,
+        "max_drawdown": drawdown.min(),
+        "calmar": annualized_return / abs(drawdown.min()) if drawdown.min() < 0 else np.nan,
+        "var_95": var_95,
+        "expected_shortfall_95": strategy_return[strategy_return <= var_95].mean(),
+        "hit_rate": (strategy_return[strategy_return != 0] > 0).mean(),
+        "trades": int((turnover > 0).sum()),
+        "turnover": float(turnover.sum()),
+        "final_equity": equity.iloc[-1],
+    }, equity
